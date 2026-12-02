@@ -1,6 +1,6 @@
 # Install Pet Chat
 
-Requires Hermes Agent 0.22.5–0.22.x on macOS/Linux, a configured provider,
+Requires Hermes Agent 0.22.5–0.23.x on macOS/Linux, a configured provider,
 and a pet enabled **and selected** in Settings → Appearance → Pet.
 This package targets native Hermes Desktop; it does not add a CLI pet or web UI.
 

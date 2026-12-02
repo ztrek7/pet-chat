@@ -73,9 +73,16 @@ const ERROR_COPY = {
   cost_check_unavailable: 'I could not verify this model’s cost. Nothing was saved.',
   invalid_attitude: 'That attitude is not available.',
   invalid_body: 'Pet Chat rejected that request.',
+  settings_unreadable: 'Pet Chat could not read its settings.',
   settings_unwritable: 'Pet Chat could not write its settings.'
 }
 const GENERIC_ERROR = 'Pet Chat hit an unexpected problem.'
+
+const READINESS_FAILURE_REASONS = new Set([
+  'not_configured',
+  'invalid_routing',
+  'generation_unavailable'
+])
 
 const NOTIFIED_KEY = 'configureNotified'
 
@@ -165,7 +172,15 @@ function Field(label, hint, children) {
   })
 }
 
-function ModelPicker({ catalog, selected, onSelect, disabled }) {
+function ModelPicker({ catalog, catalogAvailable = true, selected, onSelect, disabled }) {
+  if (catalogAvailable === false) {
+    return jsx('div', {
+      className:
+        'rounded-[4px] border border-(--ui-stroke-secondary) p-3 text-xs text-(--ui-text-tertiary)',
+      children:
+        'Could not load the provider/model catalog right now. Use Refresh models to try again.'
+    })
+  }
   if (!catalog.length) {
     return jsx('div', {
       className:
@@ -234,6 +249,7 @@ function PetChatPage() {
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState(null)
   const [pendingWarning, setPendingWarning] = useState(null)
+  const saveSeq = useRef(0)
 
   const data = state.data
 
@@ -245,9 +261,27 @@ function PetChatPage() {
     setAttitude(data.attitude || DEFAULT_ATTITUDE)
   }, [data])
 
+  // Reset in-flight save state on profile/connection switch or unmount so a
+  // finishing save from an older scope cannot clear `saving` for a newer one.
+  useEffect(() => {
+    const resetScope = () => {
+      saveSeq.current++
+      setSaving(false)
+      setPendingWarning(null)
+      setNotice(null)
+    }
+    const unsubscribers = [host.state.profile, host.state.connectionId]
+      .filter(Boolean).map(atomState => atomState.listen(resetScope))
+    return () => {
+      saveSeq.current++
+      unsubscribers.forEach(unsubscribe => unsubscribe())
+    }
+  }, [])
+
   const save = useCallback(
     (confirmation) => {
       if (!selected || !data) return
+      const seq = ++saveSeq.current
       const scope = readProfile()
       setSaving(true)
       setNotice(null)
@@ -262,7 +296,7 @@ function PetChatPage() {
         }
       })
         .then((next) => {
-          if (scope !== readProfile() || disposed) return
+          if (seq !== saveSeq.current || scope !== readProfile() || disposed) return
           setPendingWarning(null)
           setState({ status: 'ready', data: next, error: null })
           setNotice({ tone: 'ok', message: 'Saved.' })
@@ -271,7 +305,7 @@ function PetChatPage() {
           void refreshReadiness()
         })
         .catch((error) => {
-          if (scope !== readProfile() || disposed) return
+          if (seq !== saveSeq.current || scope !== readProfile() || disposed) return
           const payload = errorPayload(error)
           if (payload.error === 'confirmation_required' && payload.cost_warning) {
             setPendingWarning(payload.cost_warning)
@@ -281,7 +315,11 @@ function PetChatPage() {
           setPendingWarning(null)
           setNotice({ tone: 'error', message: errorCopy(toErrorCode(error)) })
         })
-        .finally(() => setSaving(false))
+        .finally(() => {
+          if (seq === saveSeq.current && scope === readProfile() && !disposed) {
+            setSaving(false)
+          }
+        })
     },
     [attitude, data, selected, setState]
   )
@@ -309,6 +347,7 @@ function PetChatPage() {
   }
 
   const catalog = (data && data.catalog) || []
+  const catalogAvailable = !(data && data.catalog_available === false)
   const savedPairMissing = Boolean(data && data.pair && !data.pair_in_catalog)
   const unavailable = Boolean(data && data.generation_available === false)
 
@@ -322,8 +361,12 @@ function PetChatPage() {
           jsx(Button, {
             size: 'xs',
             variant: 'ghost',
-            disabled: state.status === 'refreshing',
-            onClick: () => void load(true),
+            disabled: state.status === 'refreshing' || saving,
+            onClick: () => {
+              setPendingWarning(null)
+              setNotice(null)
+              void load(true)
+            },
             children: state.status === 'refreshing' ? 'Refreshing…' : 'Refresh models'
           })
         ]
@@ -350,6 +393,7 @@ function PetChatPage() {
         DISCLOSURE,
         jsx(ModelPicker, {
           catalog,
+          catalogAvailable,
           selected,
           disabled: saving,
           onSelect: (pair) => {
@@ -366,7 +410,9 @@ function PetChatPage() {
         jsx(SegmentedControl, {
           options: ATTITUDES,
           value: attitude,
+          disabled: saving,
           onChange: (next) => {
+            if (saving) return
             setPendingWarning(null)
             setAttitude(next)
           }
@@ -404,6 +450,7 @@ function PetChatPage() {
                     {
                       size: 'xs',
                       variant: 'ghost',
+                      disabled: saving,
                       onClick: () => setPendingWarning(null),
                       children: 'Cancel'
                     },
@@ -620,6 +667,15 @@ export function deliver(requestId, profileSnapshot, startedAt, response) {
       ? response.max_response_age_ms
       : DEFAULT_MAX_RESPONSE_AGE_MS
   if (Date.now() - startedAt > maxAge) return 'expired'
+
+  if (
+    response &&
+    !(typeof response.quip === 'string' && response.quip.trim()) &&
+    typeof response.reason === 'string' &&
+    READINESS_FAILURE_REASONS.has(response.reason)
+  ) {
+    readinessState = response.reason
+  }
 
   if (!petVisible()) return 'pet_missing'
 

@@ -8,6 +8,7 @@ Like :mod:`exact_client`, it never imports ``call_llm`` or ``ctx.llm``.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 import time
@@ -15,36 +16,58 @@ import unicodedata
 from pathlib import Path
 from typing import Optional, Tuple
 
+_EXACT_CLIENT_LOCK = threading.RLock()
+
+
+def _file_stamp(path: Path) -> Tuple[int, int, int, bytes]:
+    stat = path.stat()
+    digest = hashlib.blake2b(path.read_bytes(), digest_size=16).digest()
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size, digest)
+
+
 def _load_exact_client():
-    """Load the sibling adapter by path under a stable module name.
+    """Load the sibling adapter by resolved path, reloading if the file changes.
 
     The dashboard executes these files as standalone modules, not as a
-    package, so relative imports are unavailable. The fixed ``sys.modules``
-    key keeps every loader — dashboard, tests, direct import — bound to one
-    adapter instance, so there is exactly one chokepoint at runtime.
+    package, so relative imports are unavailable. Keying ``sys.modules`` by
+    the resolved path prevents collisions across separate plugin copies while
+    keeping every loader of the same unchanged copy bound to one adapter
+    instance.
     """
     import importlib.util
     import sys
 
-    key = "pet_chat_exact_client"
-    cached = sys.modules.get(key)
-    if cached is not None:
-        return cached
-    path = Path(__file__).resolve().parent / "exact_client.py"
-    spec = importlib.util.spec_from_file_location(key, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(key)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[key] = module
-    try:
-        spec.loader.exec_module(module)
-    except Exception:
-        sys.modules.pop(key, None)
-        raise
-    return module
+    path = (Path(__file__).resolve().parent / "exact_client.py").resolve()
+    key = f"pet_chat_exact_client_{hashlib.sha256(str(path).encode('utf-8')).hexdigest()[:16]}"
+    with _EXACT_CLIENT_LOCK:
+        if not path.is_file():
+            sys.modules.pop(key, None)
+            raise ImportError(key)
+        stamp = _file_stamp(path)
+        cached = sys.modules.get(key)
+        if (
+            cached is not None
+            and getattr(cached, "_pet_chat_source_path", None) == str(path)
+            and getattr(cached, "_pet_chat_source_stamp", None) == stamp
+        ):
+            return cached
+        spec = importlib.util.spec_from_file_location(key, path)
+        if spec is None or spec.loader is None:
+            raise ImportError(key)
+        module = importlib.util.module_from_spec(spec)
+        setattr(module, "_pet_chat_source_path", str(path))
+        setattr(module, "_pet_chat_source_stamp", stamp)
+        sys.modules[key] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception:
+            sys.modules.pop(key, None)
+            raise
+        return module
 
 
-exact_client = _load_exact_client()
+_loaded_exact_client = _load_exact_client()
+exact_client = _loaded_exact_client
 
 
 #: Ordinary excerpt handed to the provider. The *full* prompt is scanned for
@@ -210,6 +233,14 @@ def generate_quip(
     if not text:
         return "empty", None
 
+    global exact_client, _loaded_exact_client
+    if exact_client is _loaded_exact_client:
+        try:
+            exact_client = _load_exact_client()
+            _loaded_exact_client = exact_client
+        except (ImportError, OSError):
+            return "generation_unavailable", None
+
     # Gate 8: one at a time, and not faster than the cooldown.
     refusal = _LIMITER.acquire()
     if refusal is not None:
@@ -224,8 +255,8 @@ def generate_quip(
             user_text=text,
             timeout=timeout,
         )
-    except exact_client.AdapterUnavailable:
-        return "generation_unavailable", None
+    except exact_client.AdapterUnavailable as exc:
+        return getattr(exc, "reason", "generation_unavailable") or "generation_unavailable", None
     except exact_client.AdapterFailed as exc:
         return exc.reason, None
     finally:

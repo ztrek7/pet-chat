@@ -104,6 +104,8 @@ USER_MESSAGES: Dict[str, str] = {
     "backend_unreachable": "Pet Chat could not reach its backend.",
     "settings_conflict": "Pet Chat settings changed elsewhere. Refresh and try again.",
     "cost_check_unavailable": "I could not verify this model's cost. Nothing was saved.",
+    "settings_unreadable": "Pet Chat could not read its settings.",
+    "settings_unwritable": "Pet Chat could not write its settings.",
 }
 
 #: The exact config paths this plugin owns. Nothing outside this tuple is ever
@@ -179,7 +181,12 @@ def _write_config(data: Dict[str, Any]) -> None:
 
 @contextmanager
 def _settings_lock():
-    """Serialize the read/verify/merge/write transaction across processes."""
+    """Serialize Pet Chat's read/verify/merge/write transaction across Pet Chat writers.
+
+    This advisory lock coordinates concurrent Pet Chat saves across threads and
+    processes; it does not coordinate external unlocked editors or non-Pet-Chat
+    writers updating ``config.yaml``.
+    """
     path = _lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = open(path, "a+")
@@ -226,14 +233,42 @@ def _owned_snapshot(config: Dict[str, Any]) -> List[Any]:
     return [_get_path(config, path) for path in OWNED_PATHS]
 
 
+def _canonicalize_for_revision(value: Any) -> Any:
+    """Convert YAML-parsed values into a deterministic JSON-safe structure.
+
+    Handles mixed-type mapping keys (e.g. ``{'a': 1, 2: 'b'}``) without raising
+    ``TypeError`` during ``json.dumps(..., sort_keys=True)``.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, dict):
+        entries = [
+            [type(k).__qualname__, str(k), _canonicalize_for_revision(v)]
+            for k, v in value.items()
+        ]
+        entries.sort(key=lambda item: (item[0], item[1]))
+        return {"__mapping__": entries}
+    if isinstance(value, (list, tuple)):
+        return [_canonicalize_for_revision(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        items = [_canonicalize_for_revision(item) for item in value]
+        items.sort(key=lambda item: json.dumps(item, sort_keys=True))
+        return {"__set__": items}
+    return {"__repr__": [type(value).__qualname__, str(value)]}
+
+
 def settings_revision(config: Dict[str, Any]) -> str:
     """Opaque revision over the Pet Chat-owned subtree only.
 
-    Scoping the revision to owned paths means a concurrent unrelated config
-    edit does not invalidate a user's in-flight save, while any competing
-    write to Pet Chat's own settings does.
+    Scoping the revision to owned paths guards competing Pet Chat saves without
+    manufacturing conflicts from unrelated edits; because ``_write_config``
+    replaces the whole file, callers should still avoid external unlocked
+    config edits concurrent with a save.
     """
-    canonical = json.dumps(_owned_snapshot(config), sort_keys=True, default=str)
+    canonical = json.dumps(
+        _canonicalize_for_revision(_owned_snapshot(config)),
+        sort_keys=True,
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
 
 
@@ -368,11 +403,25 @@ def catalog_contains(catalog: Optional[Sequence[Dict[str, Any]]], provider: str,
 # Capability probe and readiness state
 # ---------------------------------------------------------------------------
 
+def _file_stamp(path: Path) -> Tuple[int, int, int, bytes]:
+    stat = path.stat()
+    digest = hashlib.blake2b(path.read_bytes(), digest_size=16).digest()
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size, digest)
+
+
+def _sibling_module_key(name: str, path: Path) -> str:
+    digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:16]
+    return f"pet_chat_{name}_{digest}"
+
+
 def _load_sibling(name: str):
-    """Import a sibling module by path.
+    """Import a sibling module by resolved path, reloading if the file changes.
 
     The dashboard loads ``plugin_api.py`` as a standalone module, not as part
-    of a package, so ``from . import quip`` is unavailable at runtime.
+    of a package, so ``from . import quip`` is unavailable at runtime. Keying
+    ``sys.modules`` by resolved path prevents collisions between distinct
+    plugin copies, while validating the file stamp reloads updated files and
+    preserves a single ``_LIMITER`` instance while the file is unchanged.
     """
     import importlib.util
     import sys
@@ -380,21 +429,30 @@ def _load_sibling(name: str):
     # HTTP handlers run in worker threads. Do not expose a half-loaded module
     # (especially quip's limiter) to another request during its first import.
     with _PROCESS_LOCK:
-        cached = sys.modules.get(f"pet_chat_{name}")
-        if cached is not None:
-            return cached
-        path = Path(__file__).resolve().parent / f"{name}.py"
+        path = (Path(__file__).resolve().parent / f"{name}.py").resolve()
+        key = _sibling_module_key(name, path)
         if not path.is_file():
+            sys.modules.pop(key, None)
             raise ImportError(name)
-        spec = importlib.util.spec_from_file_location(f"pet_chat_{name}", path)
+        stamp = _file_stamp(path)
+        cached = sys.modules.get(key)
+        if (
+            cached is not None
+            and getattr(cached, "_pet_chat_source_path", None) == str(path)
+            and getattr(cached, "_pet_chat_source_stamp", None) == stamp
+        ):
+            return cached
+        spec = importlib.util.spec_from_file_location(key, path)
         if spec is None or spec.loader is None:
             raise ImportError(name)
         module = importlib.util.module_from_spec(spec)
-        sys.modules[f"pet_chat_{name}"] = module
+        setattr(module, "_pet_chat_source_path", str(path))
+        setattr(module, "_pet_chat_source_stamp", stamp)
+        sys.modules[key] = module
         try:
             spec.loader.exec_module(module)
         except Exception:
-            sys.modules.pop(f"pet_chat_{name}", None)
+            sys.modules.pop(key, None)
             raise
         return module
 
@@ -458,15 +516,24 @@ def _readiness(config: Dict[str, Any], catalog: Optional[Sequence[Dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
-# Cost warnings — bound to an exact pair, single use, expiring
+# Cost warnings — bound to an exact (provider, model, message), single use, expiring
 # ---------------------------------------------------------------------------
 
+MAX_PENDING_WARNINGS = 256
 _PENDING_WARNINGS: Dict[str, Dict[str, Any]] = {}
 _WARNINGS_LOCK = threading.Lock()
 
 
 class CostCheckUnavailable(RuntimeError):
     """Hermes' cost classifier could not answer; nothing may be saved."""
+
+
+class _ConfirmationRequired(RuntimeError):
+    """A fresh cost confirmation must be shown before saving."""
+
+    def __init__(self, warning: Dict[str, Any]) -> None:
+        super().__init__("confirmation_required")
+        self.warning = warning
 
 
 def _classify_cost(provider: str, model: str) -> Optional[str]:
@@ -490,11 +557,8 @@ def _classify_cost(provider: str, model: str) -> Optional[str]:
     return getattr(warning, "message", "") or ""
 
 
-def _cost_warning(provider: str, model: str) -> Optional[Dict[str, Any]]:
-    """Mint a single-use, expiring confirmation bound to this exact pair."""
-    message = _classify_cost(provider, model)
-    if message is None:
-        return None
+def _mint_warning(provider: str, model: str, message: str) -> Dict[str, Any]:
+    """Mint a single-use, expiring confirmation bound to (provider, model, message)."""
     warning_id = secrets.token_urlsafe(16)
     record = {
         "warning_id": warning_id,
@@ -505,6 +569,9 @@ def _cost_warning(provider: str, model: str) -> Optional[Dict[str, Any]]:
     }
     with _WARNINGS_LOCK:
         _prune_warnings_locked()
+        while len(_PENDING_WARNINGS) >= MAX_PENDING_WARNINGS:
+            oldest_key = next(iter(_PENDING_WARNINGS))
+            _PENDING_WARNINGS.pop(oldest_key, None)
         _PENDING_WARNINGS[warning_id] = record
     return {
         "warning_id": warning_id,
@@ -515,14 +582,53 @@ def _cost_warning(provider: str, model: str) -> Optional[Dict[str, Any]]:
     }
 
 
+def _cost_warning(provider: str, model: str) -> Optional[Dict[str, Any]]:
+    """Classify cost and mint a pending warning token if the pair is expensive."""
+    message = _classify_cost(provider, model)
+    if message is None:
+        return None
+    return _mint_warning(provider, model, message)
+
+
 def _prune_warnings_locked() -> None:
     now = time.time()
     for key in [k for k, v in _PENDING_WARNINGS.items() if v["expires_at"] <= now]:
         _PENDING_WARNINGS.pop(key, None)
 
 
-def _consume_warning(warning_id: Any, provider: str, model: str) -> bool:
-    """Redeem a warning id bound to exactly this pair. Single use."""
+def _warning_matches(warning_id: Any, provider: str, model: str, message: str) -> bool:
+    """Check whether a warning id is live and bound to this exact warning."""
+    if not isinstance(warning_id, str) or not warning_id:
+        return False
+    with _WARNINGS_LOCK:
+        _prune_warnings_locked()
+        record = _PENDING_WARNINGS.get(warning_id)
+        if record is None:
+            return False
+        return (
+            record["provider"] == provider
+            and record["model"] == model
+            and record["message"] == message
+        )
+
+
+def _discard_stale_warning(warning_id: Any, provider: str, model: str) -> None:
+    """Drop an outdated warning id for the same pair after its warning changed."""
+    if not isinstance(warning_id, str) or not warning_id:
+        return
+    with _WARNINGS_LOCK:
+        record = _PENDING_WARNINGS.get(warning_id)
+        if record is not None and record["provider"] == provider and record["model"] == model:
+            _PENDING_WARNINGS.pop(warning_id, None)
+
+
+def _consume_warning(
+    warning_id: Any,
+    provider: str,
+    model: str,
+    message: Optional[str] = None,
+) -> bool:
+    """Redeem a warning id bound to this exact pair (and message). Single use."""
     if not isinstance(warning_id, str) or not warning_id:
         return False
     with _WARNINGS_LOCK:
@@ -531,6 +637,8 @@ def _consume_warning(warning_id: Any, provider: str, model: str) -> bool:
         if record is None:
             return False
         if record["provider"] != provider or record["model"] != model:
+            return False
+        if message is not None and record["message"] != message:
             return False
         _PENDING_WARNINGS.pop(warning_id, None)
         return True
@@ -549,7 +657,10 @@ def _error(code: str, status: int = 400, **extra: Any) -> Tuple[int, Dict[str, A
 
 
 def status_payload() -> Tuple[int, Dict[str, Any]]:
-    config = _read_config()
+    try:
+        config = _read_config()
+    except (RuntimeError, OSError):
+        return _error("settings_unreadable", status=500)
     readiness = _readiness(config, _catalog_rows())
     return 200, {
         "api_version": API_VERSION,
@@ -561,7 +672,10 @@ def status_payload() -> Tuple[int, Dict[str, Any]]:
 
 
 def get_settings_payload(refresh: bool = False) -> Tuple[int, Dict[str, Any]]:
-    config = _read_config()
+    try:
+        config = _read_config()
+    except (RuntimeError, OSError):
+        return _error("settings_unreadable", status=500)
     catalog = _catalog_rows(refresh=refresh)
     readiness = _readiness(config, catalog)
     provider, model = _saved_pair(config)
@@ -622,28 +736,43 @@ def put_settings(body: Any) -> Tuple[int, Dict[str, Any]]:
         return _error("invalid_routing")
 
     try:
-        warning = _cost_warning(provider, model)
+        warning_message = _classify_cost(provider, model)
     except CostCheckUnavailable:
         return _error("cost_check_unavailable", status=503)
-    if warning is not None:
-        confirmation = body.get("confirmation")
-        confirmed = isinstance(confirmation, dict) and _consume_warning(
-            confirmation.get("warning_id"), provider, model
-        )
-        if not confirmed:
-            return 409, {"error": "confirmation_required", "cost_warning": warning}
+
+    confirmation = body.get("confirmation")
+    warning_id = (
+        confirmation.get("warning_id")
+        if isinstance(confirmation, dict) and isinstance(confirmation.get("warning_id"), str)
+        else None
+    )
+    if warning_message is not None and not warning_id:
+        return 409, {
+            "error": "confirmation_required",
+            "cost_warning": _mint_warning(provider, model, warning_message),
+        }
 
     try:
         with _settings_lock():
             config = _read_config()
             if settings_revision(config) != base_revision:
                 raise SettingsConflict()
+            if warning_message is not None:
+                if not _warning_matches(warning_id, provider, model, warning_message):
+                    _discard_stale_warning(warning_id, provider, model)
+                    raise _ConfirmationRequired(
+                        _mint_warning(provider, model, warning_message)
+                    )
             _set_path(config, _PROVIDER_PATH, provider)
             _set_path(config, _MODEL_PATH, model)
             _set_path(config, _FALLBACK_PATH, [])
             _set_path(config, _TIMEOUT_PATH, DEFAULT_TIMEOUT_SECONDS)
             _set_path(config, _ATTITUDE_PATH, attitude)
             _write_config(config)
+            if warning_message is not None:
+                _consume_warning(warning_id, provider, model, warning_message)
+    except _ConfirmationRequired as exc:
+        return 409, {"error": "confirmation_required", "cost_warning": exc.warning}
     except SettingsConflict:
         return _error("settings_conflict", status=409)
     except (RuntimeError, OSError):
@@ -681,7 +810,10 @@ def post_quip(body: Any) -> Tuple[int, Dict[str, Any]]:
     if not prompt.strip():
         return _no_quip(request_id, "empty")
 
-    config = _read_config()
+    try:
+        config = _read_config()
+    except (RuntimeError, OSError):
+        return _no_quip(request_id, "settings_unreadable")
     catalog = _catalog_rows()
     state = _readiness(config, catalog)["state"]
     if state != "ready":

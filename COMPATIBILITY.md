@@ -1,9 +1,11 @@
 # Compatibility and validation
 
-Target: official NousResearch Hermes Agent **0.22.5**, source commit
-`bf0203a794a07aac3ff764972ab9087baa4e4f4e` (checked 2026-10-24).
-The installed Desktop build uses the same commit. This candidate accepts
-`>=0.22.5,<0.23.0`; widening that range requires another compatibility check.
+Target: official NousResearch Hermes Agent **0.22.5–0.23.5** (revalidated
+against **0.23.5**, source commit `a428f5344f777ccafe389c79d5b09384abef1437`,
+on 2026-12-01; previously checked against **0.22.5**, source commit
+`bf0203a794a07aac3ff764972ab9087baa4e4f4e`, on 2026-10-24).
+This candidate accepts `>=0.22.5,<0.24.0`; widening that range requires another
+compatibility check.
 
 This is a native unified package: `plugin.yaml` and `register(ctx)` provide the
 agent-side entrypoint, `dashboard/manifest.json` mounts scoped Python HTTP
@@ -18,7 +20,8 @@ Authoritative references:
 - [Native plugin guide](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins)
 - [Desktop SDK and unified packages](https://hermes-agent.nousresearch.com/docs/developer-guide/desktop-plugin-sdk#one-package-both-sdks)
 - [Plugin management](https://hermes-agent.nousresearch.com/docs/user-guide/features/plugins)
-- [Installed-version source](https://github.com/NousResearch/hermes-agent/tree/bf0203a794a07aac3ff764972ab9087baa4e4f4e)
+- [Installed-version source (0.23.5)](https://github.com/NousResearch/hermes-agent/tree/a428f5344f777ccafe389c79d5b09384abef1437)
+- [Earlier checked source (0.22.5)](https://github.com/NousResearch/hermes-agent/tree/bf0203a794a07aac3ff764972ab9087baa4e4f4e)
 
 Run mock regressions with Python dependencies installed in a test environment:
 
@@ -59,7 +62,7 @@ provider, OS, remote gateway, or future Hermes release has been verified.
 
 ## Pet Chat 0.2.0
 
-Verified: 28 Python regressions, 9 Desktop checks, and 4 real-host offline HTTP
+Verified: 36 Python regressions, 12 Desktop checks, and 4 real-host offline HTTP
 integration checks. The latter exercise settings/catalog/provider resolution,
 request construction through an in-memory HTTP transport, profile propagation,
 and one-request failure behavior for 401/404/429/500. No paid endpoint was called.
@@ -84,7 +87,17 @@ warnings; this candidate is not claimed ready for official catalog admission.
 The [LLM API documentation](https://hermes-agent.nousresearch.com/docs/developer-guide/plugin-llm-access)
 explains host fallback. Desktop visual behavior remains unverified.
 
-## Public API review (0.22.5)
+## Public API review (0.22.5 / 0.23.5)
+
+Revalidation against Hermes **0.23.5** (`a428f5344f777ccafe389c79d5b09384abef1437`)
+confirmed the internal imports (`version_info.get_version_info`,
+`auxiliary_client.resolve_provider_client` / `_build_call_kwargs`,
+`models_dev`, `model_switch.list_authenticated_providers`,
+`model_cost_guard.expensive_model_warning`, `hermes_yaml`) and Desktop `ctx.pet`
+remain compatible. On 0.23.5, `exact_client._lowest_reasoning_effort()` also
+uses `agent.models_dev.models_dev_id_for()` when present so profile-declared
+`models_dev_id` mappings (such as `copilot`) resolve without relying solely on
+the static `PROVIDER_TO_MODELS_DEV` dict.
 
 The follow-up review removed the obsolete `hermes_cli.__version__` and
 `hermes_cli.version.__version__` fallbacks. Missing/unreadable authoritative

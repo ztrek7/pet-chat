@@ -1,5 +1,6 @@
 {
   "id": "pet-chat",
   "version": "0.2.0",
-  "entry": "plugin.js"
+  "entry": "plugin.js",
+  "source_commit": "set-by-build"
 }

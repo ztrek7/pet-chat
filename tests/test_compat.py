@@ -17,9 +17,51 @@ class CompatibilityTests(unittest.TestCase):
         host = ModuleType("hermes_cli")
         host.__version__ = "0.0.0"
         version = ModuleType("hermes_cli.version_info")
-        version.get_version_info = lambda: SimpleNamespace(base_version="0.22.5")
-        with patch.dict(sys.modules, {"hermes_cli": host, "hermes_cli.version_info": version}):
-            self.assertEqual(self.ec._hermes_version(), (0, 22))
+        for raw, expected in (("0.22.5", (0, 22)), ("0.23.5", (0, 23))):
+            with self.subTest(raw=raw):
+                version.get_version_info = lambda raw=raw: SimpleNamespace(base_version=raw)
+                with patch.dict(sys.modules, {"hermes_cli": host, "hermes_cli.version_info": version}):
+                    self.assertEqual(self.ec._hermes_version(), expected)
+
+    def test_supported_hermes_versions_accept_0_22_and_0_23_only(self):
+        agent = ModuleType("agent")
+        agent.__path__ = []
+        aux = ModuleType("agent.auxiliary_client")
+        aux._build_call_kwargs = lambda *a, **kw: {}
+        aux.resolve_provider_client = lambda *a, **kw: (None, None)
+        mdev = ModuleType("agent.models_dev")
+        mdev.PROVIDER_TO_MODELS_DEV = {}
+        mdev.fetch_models_dev = lambda: {}
+        modules = {"agent": agent, "agent.auxiliary_client": aux, "agent.models_dev": mdev}
+        with patch.dict(sys.modules, modules):
+            for version in ((0, 22), (0, 23)):
+                with self.subTest(accepted=version), patch.object(
+                    self.ec, "_hermes_version", return_value=version
+                ):
+                    self.assertTrue(self.ec.is_supported())
+            for version in (None, (0, 21), (0, 24), (1, 0)):
+                with self.subTest(rejected=version), patch.object(
+                    self.ec, "_hermes_version", return_value=version
+                ):
+                    self.assertFalse(self.ec.is_supported())
+
+    def test_reasoning_effort_uses_models_dev_id_for_on_0_23(self):
+        agent = ModuleType("agent")
+        agent.__path__ = []
+        mdev = ModuleType("agent.models_dev")
+        mdev.PROVIDER_TO_MODELS_DEV = {}
+        mdev.models_dev_id_for = lambda p: "github-copilot" if p == "copilot" else None
+        mdev.fetch_models_dev = lambda: {
+            "github-copilot": {
+                "models": {
+                    "gpt-5": {
+                        "reasoning_options": [{"type": "effort", "values": ["low", "high"]}]
+                    }
+                }
+            }
+        }
+        with patch.dict(sys.modules, {"agent": agent, "agent.models_dev": mdev}):
+            self.assertEqual(self.ec._lowest_reasoning_effort("copilot", "gpt-5"), "low")
 
     def test_unknown_canonical_version_cannot_use_stale_legacy_version(self):
         host = ModuleType("hermes_cli")

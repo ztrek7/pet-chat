@@ -29,13 +29,52 @@ async function load({ nativePet = false } = {}) {
   const window = { getComputedStyle: () => ({ position: 'fixed', zIndex: '60', opacity: '1' }) }
   const document = { querySelectorAll: () => [{ parentElement: pet }] }
   const context = vm.createContext({ console, setTimeout, clearTimeout, setInterval, clearInterval, window, document })
-  const sdk = { atom, host, useValue: value => value.get(), Button() {}, SegmentedControl() {},
+  const Button = function Button() {}
+  const SegmentedControl = function SegmentedControl() {}
+  const sdk = { atom, host, useValue: value => value.get(), Button, SegmentedControl,
     COMPOSER_AREAS: { middleware: 'middleware' }, PALETTE_AREA: 'palette', ROUTES_AREA: 'routes',
     SIDEBAR_NAV_AREA: 'sidebar', STATUSBAR_AREAS: { right: 'status' } }
+
+  // Minimal React hook & vnode test double for rendering PetChatPage.
+  let hookIdx = 0
+  const states = [], refs = [], callbacks = [], effectDeps = [], effectCleanups = []
+  let pendingEffects = []
+  const react = {
+    useCallback(fn, deps) {
+      const i = hookIdx++
+      const prev = callbacks[i]
+      const changed = !prev || !deps || deps.length !== prev.deps.length || deps.some((d, idx) => !Object.is(d, prev.deps[idx]))
+      if (changed) callbacks[i] = { fn, deps }
+      return callbacks[i].fn
+    },
+    useState(initial) {
+      const i = hookIdx++
+      if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial
+      const set = (next) => {
+        states[i] = typeof next === 'function' ? next(states[i]) : next
+      }
+      return [states[i], set]
+    },
+    useRef(initial) {
+      const i = hookIdx++
+      if (!(i in refs)) refs[i] = { current: initial }
+      return refs[i]
+    },
+    useEffect(fn, deps) {
+      const i = hookIdx++
+      const prev = effectDeps[i]
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, idx) => !Object.is(d, prev[idx]))
+      if (changed) {
+        effectDeps[i] = deps
+        pendingEffects.push({ i, fn })
+      }
+    }
+  }
+  const makeNode = (type, props) => ({ type, props: props || {} })
   const imports = {
     '@hermes/plugin-sdk': sdk,
-    react: { useCallback: fn => fn, useEffect() {}, useState() {}, useRef: value => ({ current: value }) },
-    'react/jsx-runtime': { jsx() {}, jsxs() {} }
+    react,
+    'react/jsx-runtime': { jsx: makeNode, jsxs: makeNode }
   }
   const module = new vm.SourceTextModule(source, { context })
   await module.link(name => {
@@ -66,9 +105,58 @@ async function load({ nativePet = false } = {}) {
     document.querySelectorAll = () => [] // A popped-out pet has no local canvas.
   }
   module.namespace.default.register(ctx) // Hermes ignores register's return value.
-  const stop = () => disposers.forEach(fn => fn())
+  const expand = (node) => {
+    if (!node || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map(expand)
+    if (typeof node.type === 'function' && node.type !== Button && node.type !== SegmentedControl) {
+      return expand(node.type(node.props))
+    }
+    return {
+      ...node,
+      props: {
+        ...node.props,
+        children: expand(node.props?.children)
+      }
+    }
+  }
+  const renderPage = () => {
+    const pageEl = contributions.find(row => row.id === 'page').render()
+    hookIdx = 0
+    pendingEffects = []
+    const tree = expand(pageEl.type(pageEl.props))
+    for (const { i, fn } of pendingEffects) {
+      if (typeof effectCleanups[i] === 'function') effectCleanups[i]()
+      effectCleanups[i] = fn()
+    }
+    return tree
+  }
+  const stop = () => {
+    for (const fn of effectCleanups) if (typeof fn === 'function') fn()
+    disposers.forEach(fn => fn())
+  }
   return { api: module.namespace, ctx, requests, profile, connectionId, focusedSessionProfile,
-    document, stop, contributions, spoken, cleared, focusedSessionOwner }
+    document, stop, contributions, spoken, cleared, focusedSessionOwner, renderPage,
+    Button, SegmentedControl }
+}
+
+function findNodes(node, pred, out = []) {
+  if (!node) return out
+  if (Array.isArray(node)) {
+    for (const child of node) findNodes(child, pred, out)
+    return out
+  }
+  if (typeof node === 'object') {
+    if (pred(node)) out.push(node)
+    findNodes(node.props?.children, pred, out)
+  }
+  return out
+}
+
+function collectText(node, out = []) {
+  if (typeof node === 'string') out.push(node)
+  else if (Array.isArray(node)) for (const child of node) collectText(child, out)
+  else if (node && typeof node === 'object') collectText(node.props?.children, out)
+  return out.join(' ')
 }
 
 test('native pet API supports popped-out pets and clears lines on scope changes', async () => {
@@ -221,4 +309,174 @@ test('newest scope wins; sends are unchanged; no off-profile egress', async () =
     app.connectionId.set('remote')
     assert.equal(app.api.getReadiness(), 'unknown')
   } finally { app.stop() }
+})
+
+test('settings page distinguishes catalog_available === false from empty provider list', async () => {
+  const app = await load({ nativePet: true })
+  try {
+    app.renderPage()
+    const settingsReq = app.requests.find(r => r.path === '/settings')
+    settingsReq.resolve({
+      pair: null,
+      attitude: 'snarky',
+      catalog: [],
+      catalog_available: false,
+      generation_available: true,
+      pair_in_catalog: false,
+      settings_revision: 'rev1'
+    })
+    await tick()
+    const outageText = collectText(app.renderPage())
+    assert.match(outageText, /Could not load the provider\/model catalog/i)
+    assert.doesNotMatch(outageText, /No authenticated providers were found/i)
+
+    // Refreshing into an available empty catalog shows the no-providers message.
+    const refreshBtn = findNodes(app.renderPage(), n => n.type === app.Button && n.props.children === 'Refresh models')[0]
+    refreshBtn.props.onClick()
+    const refreshReq = app.requests.at(-1)
+    assert.equal(refreshReq.path, '/settings?refresh=true')
+    refreshReq.resolve({
+      pair: null,
+      attitude: 'snarky',
+      catalog: [],
+      catalog_available: true,
+      generation_available: true,
+      pair_in_catalog: false,
+      settings_revision: 'rev1'
+    })
+    await tick()
+    const emptyText = collectText(app.renderPage())
+    assert.match(emptyText, /No authenticated providers were found/i)
+    assert.equal(app.api.toErrorCode(new Error('500: {"error":"settings_unreadable"}')), 'settings_unreadable')
+  } finally { app.stop() }
+})
+
+test('controls lock during save, refresh clears warning, and stale profile save cannot clear new saving state', async () => {
+  const app = await load({ nativePet: true })
+  try {
+    app.renderPage()
+    app.requests.find(r => r.path === '/settings').resolve({
+      pair: { provider: 'openai', model: 'gpt-5' },
+      attitude: 'snarky',
+      catalog: [{ provider: 'openai', label: 'OpenAI', models: [{ id: 'gpt-5', label: 'gpt-5' }] }],
+      catalog_available: true,
+      generation_available: true,
+      pair_in_catalog: true,
+      settings_revision: 'rev1'
+    })
+    await tick()
+    app.renderPage() // adopts pair & attitude
+
+    // Trigger a save -> receive 409 confirmation_required
+    let tree = app.renderPage()
+    const saveBtn = findNodes(tree, n => n.type === app.Button && n.props.children === 'Save')[0]
+    saveBtn.props.onClick()
+    const firstPut = app.requests.at(-1)
+    assert.equal(firstPut.options.method, 'PUT')
+
+    // While saving: Attitude, Refresh models, and ModelPicker buttons are disabled.
+    tree = app.renderPage()
+    const segWhileSaving = findNodes(tree, n => n.type === app.SegmentedControl)[0]
+    const refreshWhileSaving = findNodes(tree, n => n.type === app.Button && n.props.children === 'Refresh models')[0]
+    assert.equal(segWhileSaving.props.disabled, true)
+    assert.equal(refreshWhileSaving.props.disabled, true)
+
+    // Reject with confirmation_required so warning banner appears.
+    firstPut.reject(new Error('409: {"error":"confirmation_required","cost_warning":{"warning_id":"w1","message":"Expensive"}}'))
+    await tick()
+    tree = app.renderPage()
+    const confirmBtn = findNodes(tree, n => n.type === app.Button && n.props.children === 'Save anyway')[0]
+    const cancelBtn = findNodes(tree, n => n.type === app.Button && n.props.children === 'Cancel')[0]
+    assert.ok(confirmBtn && cancelBtn)
+    assert.equal(cancelBtn.props.disabled, false)
+
+    // Clicking Refresh clears pendingWarning.
+    const refreshBtn = findNodes(tree, n => n.type === app.Button && n.props.children === 'Refresh models')[0]
+    refreshBtn.props.onClick()
+    app.requests.at(-1).resolve({
+      pair: { provider: 'openai', model: 'gpt-5' },
+      attitude: 'snarky',
+      catalog: [{ provider: 'openai', label: 'OpenAI', models: [{ id: 'gpt-5', label: 'gpt-5' }] }],
+      catalog_available: true,
+      generation_available: true,
+      pair_in_catalog: true,
+      settings_revision: 'rev1'
+    })
+    await tick()
+    tree = app.renderPage()
+    assert.equal(findNodes(tree, n => n.type === app.Button && n.props.children === 'Save anyway').length, 0)
+
+    // Trigger warning again, then confirm save so Cancel becomes disabled while saving.
+    findNodes(tree, n => n.type === app.Button && n.props.children === 'Save')[0].props.onClick()
+    app.requests.at(-1).reject(new Error('409: {"error":"confirmation_required","cost_warning":{"warning_id":"w2","message":"Expensive"}}'))
+    await tick()
+    tree = app.renderPage()
+    findNodes(tree, n => n.type === app.Button && n.props.children === 'Save anyway')[0].props.onClick()
+    const oldProfilePut = app.requests.at(-1)
+    tree = app.renderPage()
+    assert.equal(findNodes(tree, n => n.type === app.Button && n.props.children === 'Cancel')[0].props.disabled, true)
+
+    // Switch to another profile while oldProfilePut is still in flight.
+    app.profile.set('other')
+    app.renderPage()
+    app.requests.filter(r => r.path === '/settings').at(-1).resolve({
+      pair: { provider: 'openai', model: 'gpt-5' },
+      attitude: 'minimal',
+      catalog: [{ provider: 'openai', label: 'OpenAI', models: [{ id: 'gpt-5', label: 'gpt-5' }] }],
+      catalog_available: true,
+      generation_available: true,
+      pair_in_catalog: true,
+      settings_revision: 'rev-other'
+    })
+    await tick()
+    app.renderPage()
+    tree = app.renderPage()
+    findNodes(tree, n => n.type === app.Button && n.props.children === 'Save')[0].props.onClick()
+    const newProfilePut = app.requests.at(-1)
+    assert.equal(newProfilePut.options.body.base_revision, 'rev-other')
+
+    // Old profile's PUT resolves now — MUST NOT clear saving for the new profile!
+    oldProfilePut.resolve({ pair: { provider: 'openai', model: 'gpt-5' }, attitude: 'snarky', catalog: [], settings_revision: 'rev2' })
+    await tick()
+    tree = app.renderPage()
+    const savingBtnAfterOldFinishes = findNodes(tree, n => n.type === app.Button && n.props.children === 'Saving…')[0]
+    assert.ok(savingBtnAfterOldFinishes, 'old profile save must not clear saving state on new profile')
+    assert.equal(findNodes(tree, n => n.type === app.SegmentedControl)[0].props.disabled, true)
+
+    // Now finish new profile's PUT.
+    newProfilePut.resolve({
+      pair: { provider: 'openai', model: 'gpt-5' },
+      attitude: 'minimal',
+      catalog: [{ provider: 'openai', label: 'OpenAI', models: [{ id: 'gpt-5', label: 'gpt-5' }] }],
+      catalog_available: true,
+      generation_available: true,
+      pair_in_catalog: true,
+      settings_revision: 'rev-other-2'
+    })
+    await tick()
+    tree = app.renderPage()
+    assert.ok(findNodes(tree, n => n.type === app.Button && n.props.children === 'Save')[0])
+  } finally { app.stop() }
+})
+
+test('deliver() updates readinessState on readiness failure reasons and stops subsequent prompt POSTs', async () => {
+  for (const reason of ['not_configured', 'invalid_routing', 'generation_unavailable']) {
+    const app = await load({ nativePet: true })
+    try {
+      app.requests.at(-1).resolve({ state: 'ready' })
+      await tick()
+      const id = app.api.beginQuip('first prompt')
+      assert.ok(id)
+      assert.equal(app.requests.at(-1).path, '/quip')
+      app.requests.at(-1).resolve({ request_id: id, quip: null, reason })
+      await tick()
+      assert.equal(app.api.getReadiness(), reason)
+      assert.equal(app.spoken.length, 1)
+
+      const countBefore = app.requests.length
+      assert.equal(app.api.beginQuip('second prompt must not leave renderer'), null)
+      assert.equal(app.requests.length, countBefore)
+      assert.equal(app.spoken.length, 2)
+    } finally { app.stop() }
+  }
 })

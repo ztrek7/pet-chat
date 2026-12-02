@@ -4,8 +4,8 @@ A Hermes Desktop plugin that gives your existing pet short reactions to your pro
 
 Your pet has opinions now. Snarky by default; your actual message stays unchanged.
 
-> Accepts Hermes Agent **0.22.5–0.22.x**. Source/API compatibility was checked
-> offline against **v0.22.5**; **Desktop visual operation remains unverified**.
+> Accepts Hermes Agent **0.22.5–0.23.x**. Source/API compatibility was checked
+> offline against **v0.22.5** and **v0.23.5**; **Desktop visual operation remains unverified**.
 > Generation uses an internal Hermes API. See the [audit](AUDIT.md) for the limits.
 
 ## Install and first use
@@ -77,7 +77,7 @@ hermes plugins disable pet-chat
 hermes plugins remove pet-chat
 ```
 
-**Older two-copy installs:** follow the [legacy cleanup steps](INSTALL.md#uninstall)
+**Older two-copy installs:** follow the [legacy cleanup steps](INSTALL.md#older-two-copy-installs)
 **before** removing the backend package. They verify ownership of the standalone
 Desktop copy; ordinary installs do not need them.
 

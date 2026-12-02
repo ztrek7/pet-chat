@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
 RECEIPT_VERSION = 1
-PLUGIN_VERSION = "0.1.0-dev"
+PLUGIN_VERSION = "0.2.0"
+COMPATIBILITY = ">=0.22.5,<0.24.0"
 
 
 class LifecycleError(RuntimeError):
@@ -158,7 +159,7 @@ def _receipt(target: Path, receipt_path: Path, source_commit: str, hashes: Dict[
         "receipt_version": RECEIPT_VERSION,
         "plugin_id": "pet-chat",
         "plugin_version": PLUGIN_VERSION,
-        "compatibility": ">=0.20.0,<0.22.0",
+        "compatibility": COMPATIBILITY,
         "source_url": "https://github.com/ztrek7/pet-chat",
         "resolved_commit": source_commit,
         "desktop": {"source_commit": source_commit},

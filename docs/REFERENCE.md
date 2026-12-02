@@ -59,7 +59,7 @@ It's for that, not for reading here.
 
 The backend caps quips at 200 characters; Hermes' native bubble displays up to
 120. Quips run one at a time, no more than once every eight seconds per backend
-process. Generation accepts Hermes 0.22.x; the package requires at least 0.22.5. Hidden pets get
+process. Generation accepts Hermes 0.22.x and 0.23.x; the package requires `>=0.22.5,<0.24.0`. Hidden pets get
 nothing; popped-out pets need the native bubble API. Messages over 4,000 characters are
 skipped, not truncated before scanning. Chats on another profile or connection
 are skipped when they do not match the active plugin backend.

@@ -24,7 +24,7 @@ from typing import Any, Optional, Tuple
 
 #: Hermes (major, minor) versions checked against this adapter.
 #: Widening this is a preflight exercise (Gate E), not an edit.
-SUPPORTED_HERMES = frozenset({(0, 22)})
+SUPPORTED_HERMES = frozenset({(0, 22), (0, 23)})
 
 #: Routing values that name a router rather than a concrete provider. Rejected
 #: *before* resolution so a virtual name can never reach Hermes' auto chain.
@@ -42,10 +42,14 @@ MAX_COMPLETION_TOKENS = 64
 
 
 class AdapterUnavailable(RuntimeError):
-    """Generation cannot run at all: wrong build, no adapter, or no client.
+    """Generation cannot run: wrong build, invalid routing, or unverified client.
 
-    Maps to the ``generation_unavailable`` reason. Never a fallback quip.
+    Carries a fixed, bounded ``reason`` safe to display. Never a fallback quip.
     """
+
+    def __init__(self, message: str, reason: str = "generation_unavailable") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class AdapterFailed(RuntimeError):
@@ -70,7 +74,7 @@ class ExactResult:
 
 
 def _hermes_version() -> Optional[Tuple[int, int]]:
-    # The supported 0.22 host exposes one authoritative version source. Never
+    # Supported hosts expose one authoritative version source. Never
     # substitute stale legacy constants if it is absent or unreadable.
     try:
         from hermes_cli.version_info import get_version_info
@@ -171,7 +175,14 @@ def _lowest_reasoning_effort(provider: str, model: str) -> Optional[str]:
     try:
         from agent.models_dev import PROVIDER_TO_MODELS_DEV, fetch_models_dev
 
-        provider_id = PROVIDER_TO_MODELS_DEV.get(provider.strip().lower(), provider)
+        try:
+            from agent.models_dev import models_dev_id_for
+        except ImportError:
+            models_dev_id_for = None
+
+        provider_key = provider.strip().lower()
+        resolved_id = models_dev_id_for(provider_key) if callable(models_dev_id_for) else None
+        provider_id = resolved_id or PROVIDER_TO_MODELS_DEV.get(provider_key, provider)
         if provider_id == "anthropic" or "claude" in model.lower():
             return None
         models = fetch_models_dev().get(provider_id, {}).get("models", {})
@@ -194,9 +205,10 @@ def _lowest_reasoning_effort(provider: str, model: str) -> Optional[str]:
 def resolve_exact(provider: str, model: str) -> Tuple[Any, str]:
     """Resolve exactly one concrete client for exactly this pair.
 
-    Raises :class:`AdapterUnavailable` on every rejection. It never widens the
-    request, never consults a fallback chain, and never returns a client for a
-    provider/model other than the one asked for.
+    Raises :class:`AdapterUnavailable` on every rejection, carrying a bounded
+    reason code. It never widens the request, never consults a fallback chain,
+    and never returns a client for a provider/model other than the one asked
+    for.
     """
     provider = (provider or "").strip()
     model = (model or "").strip()
@@ -204,25 +216,46 @@ def resolve_exact(provider: str, model: str) -> Tuple[Any, str]:
     # Gate order matters: virtual routing is rejected *before* resolution, so
     # "auto" can never enter Hermes' auto-detection chain via this path.
     if not is_concrete(provider, model):
-        raise AdapterUnavailable("routing is not a concrete provider/model pair")
+        raise AdapterUnavailable(
+            "routing is not a concrete provider/model pair",
+            reason="invalid_routing",
+        )
     if provider.lower() in EXCLUDED_PROVIDERS:
-        raise AdapterUnavailable("provider family excluded by preflight")
+        raise AdapterUnavailable(
+            "provider family excluded by preflight",
+            reason="invalid_routing",
+        )
     if not is_supported():
-        raise AdapterUnavailable("unsupported Hermes build")
+        raise AdapterUnavailable(
+            "unsupported Hermes build",
+            reason="generation_unavailable",
+        )
 
     from agent.auxiliary_client import resolve_provider_client
 
     try:
         client, resolved_model = resolve_provider_client(provider=provider, model=model)
     except Exception as exc:  # resolution failure is never a fallback trigger
-        raise AdapterUnavailable("provider client could not be resolved") from exc
+        raise AdapterUnavailable(
+            "provider client could not be resolved",
+            reason="generation_failed",
+        ) from exc
 
     if client is None or resolved_model is None:
-        raise AdapterUnavailable("no authenticated client for the selected pair")
+        raise AdapterUnavailable(
+            "no authenticated client for the selected pair",
+            reason="provider_auth_failed",
+        )
     if not _models_match(model, resolved_model):
-        raise AdapterUnavailable("resolver returned a different model than requested")
+        raise AdapterUnavailable(
+            "resolver returned a different model than requested",
+            reason="invalid_routing",
+        )
     if not _retries_are_disabled(client):
-        raise AdapterUnavailable("selected client cannot prove retries are disabled")
+        raise AdapterUnavailable(
+            "selected client cannot prove retries are disabled",
+            reason="generation_failed",
+        )
     return client, resolved_model
 
 

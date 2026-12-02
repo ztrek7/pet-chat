@@ -1,6 +1,6 @@
 name: pet-chat
 version: 0.2.0
 kind: standalone
-requires_hermes: ">=0.22.5,<0.23.0"
+requires_hermes: ">=0.22.5,<0.24.0"
 description: Lets your Hermes Desktop pet read your prompts and talk back.
 homepage: https://github.com/ztrek7/pet-chat
