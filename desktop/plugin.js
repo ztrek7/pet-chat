@@ -802,6 +802,10 @@ export default {
     for (const state of [host.state.focusedSessionOwner, host.state.focusedSessionProfile]) {
       if (state) unsubscribers.push(state.listen(ownerChanged))
     }
+    // Two chats can share both connection and profile. Drop the old bubble
+    // and pending reply as soon as the user leaves its chat.
+    const focusedChat = host.state.focusedStoredSessionId
+    if (focusedChat) unsubscribers.push(focusedChat.listen(invalidate))
     const visible = nativePet()?.visible
     if (typeof visible?.listen === 'function') {
       unsubscribers.push(visible.listen(() => { if (!visible.get()) invalidate() }))

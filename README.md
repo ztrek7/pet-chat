@@ -5,7 +5,8 @@ A Hermes Desktop plugin that gives your existing pet short reactions to your pro
 Your pet has opinions now. Snarky by default; your actual message stays unchanged.
 
 > Accepts Hermes Agent **0.22.5–0.23.x**. Source/API compatibility was checked
-> offline against **v0.22.5** and **v0.23.5**; **Desktop visual operation remains unverified**.
+> offline against **v0.22.5**, **v0.23.5**, and **v0.23.6**. Hermes **1.0.3** is outside
+> the supported range. **Desktop visual operation remains unverified**.
 > Generation uses an internal Hermes API. See the [audit](AUDIT.md) for the limits.
 
 ## Install and first use
@@ -41,7 +42,9 @@ Custom attitudes are not supported yet.
 
 ## Cost and privacy
 
-Quips use the provider and model **you choose and pay for**. The provider gets
+Quips use the provider and model **you choose and pay for**. For an eligible
+prompt, Desktop sends its text to the active Hermes backend, which can be on
+another machine. The backend checks the full text for credentials. The provider gets
 up to the first **400 characters** of your prompt, never attachments, tool
 output, history, memory, or Hermes' reply. Prompts over 4,000 characters are
 skipped. Pet Chat does not store prompts or quips; **provider retention rules

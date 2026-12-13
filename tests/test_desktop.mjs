@@ -21,7 +21,8 @@ function atom(initial) {
 async function load({ nativePet = false } = {}) {
   const profile = atom('default'), connectionId = atom('local')
   const focusedSessionProfile = atom('default')
-  const host = { state: { profile, connectionId, focusedSessionProfile }, notify() {}, navigate() {} }
+  const focusedStoredSessionId = atom('first-chat')
+  const host = { state: { profile, connectionId, focusedSessionProfile, focusedStoredSessionId }, notify() {}, navigate() {} }
   const focusedSessionOwner = nativePet ? atom({ connectionId: 'local', profile: 'default' }) : null
   if (focusedSessionOwner) host.state.focusedSessionOwner = focusedSessionOwner
   const rect = { left: 200, top: 300, bottom: 360, width: 60, height: 60 }
@@ -135,7 +136,7 @@ async function load({ nativePet = false } = {}) {
     disposers.forEach(fn => fn())
   }
   return { api: module.namespace, ctx, requests, profile, connectionId, focusedSessionProfile,
-    document, stop, contributions, spoken, cleared, focusedSessionOwner, renderPage,
+    document, stop, contributions, spoken, cleared, focusedSessionOwner, focusedStoredSessionId, renderPage,
     Button, SegmentedControl }
 }
 
@@ -225,6 +226,24 @@ test('owner updates with the same identity do not discard a pending reply', asyn
   } finally { app.stop() }
   assert.equal(app.focusedSessionOwner.listeners, 0)
   assert.equal(app.ctx.pet.visible.listeners, 0)
+})
+
+test('switching chats within a profile clears the bubble and discards pending replies', async () => {
+  const app = await load({ nativePet: true })
+  try {
+    app.requests.at(-1).resolve({ state: 'ready' })
+    await tick()
+    assert.ok(app.api.beginQuip('first chat'))
+    const pending = app.requests.at(-1)
+    const before = app.cleared.length
+    app.focusedStoredSessionId.set('second-chat')
+    app.focusedStoredSessionId.set('first-chat')
+    pending.resolve({ quip: 'Old reply.' })
+    await tick()
+    assert.equal(app.spoken.length, 0)
+    assert.ok(app.cleared.length > before)
+  } finally { app.stop() }
+  assert.equal(app.focusedStoredSessionId.listeners, 0)
 })
 
 test('unknown and off-connection focused owners cannot send prompts', async () => {

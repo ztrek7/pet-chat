@@ -22,10 +22,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
-#: Hermes (major, minor) versions checked against this adapter.
-#: Widening this is a preflight exercise (Gate E), not an edit.
-SUPPORTED_HERMES = frozenset({(0, 22), (0, 23)})
-
 #: Routing values that name a router rather than a concrete provider. Rejected
 #: *before* resolution so a virtual name can never reach Hermes' auto chain.
 # Bare "custom" can fall through to an unrelated API-key provider. Named
@@ -73,7 +69,7 @@ class ExactResult:
     model: str
 
 
-def _hermes_version() -> Optional[Tuple[int, int]]:
+def _hermes_version() -> Optional[Tuple[int, int, int]]:
     # Supported hosts expose one authoritative version source. Never
     # substitute stale legacy constants if it is absent or unreadable.
     try:
@@ -82,15 +78,15 @@ def _hermes_version() -> Optional[Tuple[int, int]]:
     except Exception:
         return None
     parts = str(raw).split(".")
-    try:
-        return int(parts[0]), int(parts[1])
-    except (IndexError, ValueError):
+    if len(parts) != 3 or not all(part.isascii() and part.isdecimal() for part in parts):
         return None
+    return int(parts[0]), int(parts[1]), int(parts[2])
 
 
 def is_supported() -> bool:
     """True only on the verified build with every required adapter helper."""
-    if _hermes_version() not in SUPPORTED_HERMES:
+    version = _hermes_version()
+    if version is None or not (0, 22, 5) <= version < (0, 24, 0):
         return False
     try:
         from agent.auxiliary_client import (  # noqa: F401

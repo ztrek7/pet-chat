@@ -17,13 +17,12 @@ class CompatibilityTests(unittest.TestCase):
         host = ModuleType("hermes_cli")
         host.__version__ = "0.0.0"
         version = ModuleType("hermes_cli.version_info")
-        for raw, expected in (("0.22.5", (0, 22)), ("0.23.5", (0, 23))):
-            with self.subTest(raw=raw):
-                version.get_version_info = lambda raw=raw: SimpleNamespace(base_version=raw)
-                with patch.dict(sys.modules, {"hermes_cli": host, "hermes_cli.version_info": version}):
-                    self.assertEqual(self.ec._hermes_version(), expected)
+        version.get_version_info = lambda: SimpleNamespace(base_version="0.22.5")
+        with patch.dict(sys.modules, {"hermes_cli": host, "hermes_cli.version_info": version}):
+            self.assertEqual(self.ec._hermes_version(), (0, 22, 5))
 
-    def test_supported_hermes_versions_accept_0_22_and_0_23_only(self):
+    def test_host_version_matches_manifest_range(self):
+        version = ModuleType("hermes_cli.version_info")
         agent = ModuleType("agent")
         agent.__path__ = []
         aux = ModuleType("agent.auxiliary_client")
@@ -32,18 +31,17 @@ class CompatibilityTests(unittest.TestCase):
         mdev = ModuleType("agent.models_dev")
         mdev.PROVIDER_TO_MODELS_DEV = {}
         mdev.fetch_models_dev = lambda: {}
-        modules = {"agent": agent, "agent.auxiliary_client": aux, "agent.models_dev": mdev}
+        modules = {"agent": agent, "agent.auxiliary_client": aux, "agent.models_dev": mdev,
+                   "hermes_cli": ModuleType("hermes_cli"), "hermes_cli.version_info": version}
         with patch.dict(sys.modules, modules):
-            for version in ((0, 22), (0, 23)):
-                with self.subTest(accepted=version), patch.object(
-                    self.ec, "_hermes_version", return_value=version
-                ):
-                    self.assertTrue(self.ec.is_supported())
-            for version in (None, (0, 21), (0, 24), (1, 0)):
-                with self.subTest(rejected=version), patch.object(
-                    self.ec, "_hermes_version", return_value=version
-                ):
-                    self.assertFalse(self.ec.is_supported())
+            for raw, accepted in (
+                ("0.22.4", False), ("0.22.5", True), ("0.22.10", True),
+                ("0.23.0", True), ("0.23.5", True), ("0.24.0", False),
+                ("1.0.3", False), ("0.22", False), ("0.23.invalid", False),
+            ):
+                with self.subTest(raw=raw):
+                    version.get_version_info = Mock(return_value=SimpleNamespace(base_version=raw))
+                    self.assertEqual(self.ec.is_supported(), accepted)
 
     def test_reasoning_effort_uses_models_dev_id_for_on_0_23(self):
         agent = ModuleType("agent")
