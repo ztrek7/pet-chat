@@ -56,8 +56,7 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(self.ec._retries_are_disabled(SimpleNamespace(max_retries=retries)), accepted)
 
     def test_unknown_hermes_version_fails_closed(self):
-        self.assertEqual(self.ec.SUPPORTED_HERMES, {(0, 22), (0, 23)})
-        for version in (None, (0, 19), (0, 21), (0, 24), (1, 0)):
+        for version in (None, (0, 19, 0), (0, 21, 0), (0, 24, 0), (1, 0, 0)):
             with patch.object(self.ec, "_hermes_version", return_value=version):
                 self.assertFalse(self.ec.is_supported())
 
@@ -343,23 +342,24 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(rev_a, rev_b)
         self.assertNotEqual(rev_a, rev_str)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "config.yaml").write_text("plugins: [\n", encoding="utf-8")
-            with patch.object(self.api, "get_hermes_home", return_value=Path(tmp)):
-                s_code, s_body = self.api.status_payload()
-                self.assertEqual(s_code, 500)
-                self.assertEqual(s_body["error"], "settings_unreadable")
-                self.assertEqual(s_body["user_message"], self.api.USER_MESSAGES["settings_unreadable"])
+        for damaged in (b"plugins: [\n", b"plugins: \xff"):
+            with self.subTest(damaged=damaged), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "config.yaml").write_bytes(damaged)
+                with patch.object(self.api, "get_hermes_home", return_value=Path(tmp)):
+                    s_code, s_body = self.api.status_payload()
+                    self.assertEqual(s_code, 500)
+                    self.assertEqual(s_body["error"], "settings_unreadable")
+                    self.assertEqual(s_body["user_message"], self.api.USER_MESSAGES["settings_unreadable"])
 
-                g_code, g_body = self.api.get_settings_payload()
-                self.assertEqual(g_code, 500)
-                self.assertEqual(g_body["error"], "settings_unreadable")
+                    g_code, g_body = self.api.get_settings_payload()
+                    self.assertEqual(g_code, 500)
+                    self.assertEqual(g_body["error"], "settings_unreadable")
 
-                q_code, q_body = self.api.post_quip({"request_id": "req1", "prompt": "hello"})
-                self.assertEqual(q_code, 200)
-                self.assertIsNone(q_body["quip"])
-                self.assertEqual(q_body["reason"], "settings_unreadable")
-                self.assertEqual(q_body["user_message"], self.api.USER_MESSAGES["settings_unreadable"])
+                    q_code, q_body = self.api.post_quip({"request_id": "req1", "prompt": "hello"})
+                    self.assertEqual(q_code, 200)
+                    self.assertIsNone(q_body["quip"])
+                    self.assertEqual(q_body["reason"], "settings_unreadable")
+                    self.assertEqual(q_body["user_message"], self.api.USER_MESSAGES["settings_unreadable"])
 
     def test_legacy_installer_supports_shipped_desktop_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

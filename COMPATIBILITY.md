@@ -1,11 +1,9 @@
 # Compatibility and validation
 
-Target: official NousResearch Hermes Agent **0.22.5–0.23.5** (revalidated
-against **0.23.5**, source commit `a428f5344f777ccafe389c79d5b09384abef1437`,
-on 2026-12-01; previously checked against **0.22.5**, source commit
-`bf0203a794a07aac3ff764972ab9087baa4e4f4e`, on 2026-10-24).
-This candidate accepts `>=0.22.5,<0.24.0`; widening that range requires another
-compatibility check.
+Pet Chat requires official NousResearch Hermes Agent `>=0.22.5,<0.24.0`.
+Offline HTTP integration and plugin lifecycle checks passed on **0.22.5**,
+**0.23.5**, and **0.23.6**. On **1.0.3**, Hermes rejects the package at its
+manifest gate, and the generation adapter also declines the host version.
 
 This is a native unified package: `plugin.yaml` and `register(ctx)` provide the
 agent-side entrypoint, `dashboard/manifest.json` mounts scoped Python HTTP
@@ -20,7 +18,8 @@ Authoritative references:
 - [Native plugin guide](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins)
 - [Desktop SDK and unified packages](https://hermes-agent.nousresearch.com/docs/developer-guide/desktop-plugin-sdk#one-package-both-sdks)
 - [Plugin management](https://hermes-agent.nousresearch.com/docs/user-guide/features/plugins)
-- [Installed-version source (0.23.5)](https://github.com/NousResearch/hermes-agent/tree/a428f5344f777ccafe389c79d5b09384abef1437)
+- [Checked source (0.23.6)](https://github.com/NousResearch/hermes-agent/tree/a6d60eda2aa6d0bf59189a79647ca8e35600a141)
+- [Checked source (0.23.5)](https://github.com/NousResearch/hermes-agent/tree/a428f5344f777ccafe389c79d5b09384abef1437)
 - [Earlier checked source (0.22.5)](https://github.com/NousResearch/hermes-agent/tree/bf0203a794a07aac3ff764972ab9087baa4e4f4e)
 
 Run mock regressions with Python dependencies installed in a test environment:

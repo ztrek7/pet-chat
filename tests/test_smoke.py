@@ -322,6 +322,18 @@ class DesktopInstallTests(unittest.TestCase):
             with self.assertRaises(self.inst.LifecycleError):
                 self.inst.uninstall_desktop(target, receipt)
 
+            original_receipt = receipt.read_bytes()
+            with self.assertRaises(self.inst.LifecycleError):
+                self.inst.install_desktop(src, target, receipt, "abc123deadbeef")
+            self.assertEqual((target / "plugin.js").read_text(), "//tampered\n")
+            self.assertEqual(receipt.read_bytes(), original_receipt)
+
+            other_target = td / "different-install"
+            with self.assertRaises(self.inst.LifecycleError):
+                self.inst.install_desktop(src, other_target, receipt, "abc123deadbeef")
+            self.assertFalse(other_target.exists())
+            self.assertEqual(receipt.read_bytes(), original_receipt)
+
             (target / "plugin.js").write_text("//hi\n", encoding="utf-8")
             self.inst.uninstall_desktop(target, receipt)
             self.assertFalse(target.exists())

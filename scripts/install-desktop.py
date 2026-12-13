@@ -105,19 +105,17 @@ def discover_state(target: Path, receipt_path: Path, state_dir: Optional[Path] =
 
 
 def classify_state(state: InstallState) -> str:
-    if not state.receipt_exists and not state.target_exists:
-        return "clean_install"
-    if not state.receipt_exists and state.target_exists:
-        return "unknown_target"
-    if state.receipt_exists and not state.target_exists:
-        return "repair"
-    if state.receipt_exists and not state.target_owned:
+    if not state.receipt_exists:
+        return "unknown_target" if state.target_exists else "clean_install"
+    if not state.target_owned:
         return "conflict"
-    if state.desktop_decision is False and state.target_verified:
+    if not state.target_exists:
+        return "repair"
+    if not state.target_verified:
+        return "conflict"
+    if state.desktop_decision is False:
         return "update_backend_disabled"
-    if state.target_verified:
-        return "update"
-    return "repair"
+    return "update"
 
 
 def _manifest_commit(source_dir: Path) -> str:
@@ -180,7 +178,7 @@ def install_desktop(source_dir: Path, target: Path, receipt_path: Path, resolved
     state = discover_state(target, receipt_path, state_dir)
     classification = classify_state(state)
     if classification in {"unknown_target", "conflict"}:
-        raise LifecycleError(f"refusing {classification}: existing state is not Pet Chat-owned")
+        raise LifecycleError(f"refusing {classification}: existing target does not match a Pet Chat receipt")
 
     target.parent.mkdir(parents=True, exist_ok=True)
     backup_dir = Path(tempfile.mkdtemp(prefix="pet-chat-backup-", dir=str(target.parent)))

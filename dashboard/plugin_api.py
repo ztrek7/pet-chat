@@ -152,6 +152,8 @@ def _read_config() -> Dict[str, Any]:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
+    except UnicodeDecodeError as exc:
+        raise RuntimeError("active profile config.yaml must be UTF-8") from exc
     try:
         loaded = yaml.safe_load(text)
     except yaml.YAMLError:
